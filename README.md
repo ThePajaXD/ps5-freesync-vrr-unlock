@@ -209,7 +209,8 @@ monitor that fails at 60 Hz never gets to try it. To use VRR at 1440p anyway, cr
 and restart the game. If you get a black screen, close the game and delete the file.
 
 - The PS5 can remember the changed result for your monitor. Deleting `1440p-vrr` while `vrr-on.elf` runs puts the old one
-  back, and running the test again always does.
+  back. You can also reset it by running the test again, but delete `1440p-vrr` first: while it's there, `vrr-on.elf`
+  forces VRR on again after about 2 seconds.
 - **Nobody has tried `1440p-vrr` on a console yet.** It comes from reading 13.60's code. Please
   [report](#reporting-a-problem) how it goes, with `/data/ps5-vrr-unlock.txt`.
 - Firmware 6.xx has 1440p, but Sony only added VRR for it in 7.00.
