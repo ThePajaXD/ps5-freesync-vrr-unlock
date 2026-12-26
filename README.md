@@ -20,6 +20,7 @@ on for HDMI 2.1 displays. This payload turns it on for FreeSync monitors.
 - [LFC: low frame rates](#lfc-low-frame-rates)
 - [Options](#options)
 - [1440p on firmware 3.00 to 4.51](#1440p-on-firmware-300-to-451)
+- [VRR at 1440p on firmware 7.00 and newer](#vrr-at-1440p-on-firmware-700-and-newer)
 - [With other payloads](#with-other-payloads)
 - [Troubleshooting](#troubleshooting)
 - [Reporting a problem](#reporting-a-problem)
@@ -80,6 +81,8 @@ The release has two files:
 | 1440p needs a PS5 restart after Rest Mode. | The PS5 was in Rest Mode before you sent `vrr-on.elf`. Restart it and send it again. Once 1440p is on, it stays on through Rest Mode |
 | 1440p could not be added. | VRR still works. [Report it](#reporting-a-problem) with `/data/ps5-vrr-unlock.txt` |
 | 1440p went wrong: restart the PS5... | Restart the PS5 before you start a game, then [report it](#reporting-a-problem) |
+| For VRR at 1440p, run Test 1440p Output again in Video Output. | See [VRR at 1440p](#vrr-at-1440p-on-firmware-700-and-newer). Only shown once |
+| VRR at 1440p is on too. | The `1440p-vrr` switch works |
 | VRR: this display reports no FreeSync or HDMI 2.1 VRR. | Turn FreeSync on in the monitor's own menu (or try another HDMI input), then send again |
 | VRR: this display has HDMI 2.1 VRR (+ LFC). | Your TV doesn't need this: use the PS5's own VRR setting. LFC still runs |
 | VRR in this game: 48-120 Hz. | The range this game really gets, shown about 6 s after its display mode settles. Nothing to do |
@@ -152,6 +155,7 @@ file manager. Their content doesn't matter, only the name. Create the folder too
 | `lfc-takeover` | This LFC also in games where the console runs its own (GTA 6 on 13.60), see [LFC](#lfc-low-frame-rates) | Within a few seconds, also in a running game |
 | `lfc-native` | Uses Sony's own LFC instead of this one, on firmware that has one (13.60 does). On firmware without it, this LFC runs anyway | Next boot (send `vrr-on.elf` after rebooting) |
 | `no-1440p` | Firmware 3.00 to 4.51: 1440p isn't added to the Resolution setting | Next boot |
+| `1440p-vrr` | Firmware 7.00 and newer: VRR at 1440p even if the PS5's own test didn't pass with it, see [VRR at 1440p](#vrr-at-1440p-on-firmware-700-and-newer) | Within a few seconds, then restart the game |
 | `nowatch` | No popup when you switch monitor, input or cable | At once |
 
 Delete the file to undo it.
@@ -181,6 +185,26 @@ itself.
 - **This part changes more of the console than VRR does** (the kernel's own code, in memory only). If you don't want it,
   create `no-1440p` ([Options](#options)) before you send `vrr-on.elf`.
 
+## VRR at 1440p on firmware 7.00 and newer
+
+VRR works at 4K or 1080p but not at 1440p? The PS5 only uses VRR at 1440p if its own 1440p test passed with VRR. If you
+ran that test without `vrr-on.elf`, it never tried VRR on your FreeSync monitor.
+
+1. Send `vrr-on.elf`.
+2. Run **Test 1440p Output** again in Settings > Screen and Video > Video Output. The list should now have "VRR 48-60 Hz"
+   and "VRR 48-120 Hz" in it. Say yes to each one you can see.
+3. Restart your game.
+
+If the screen goes black at one of the VRR steps, the PS5 leaves VRR off at 1440p. The 120 Hz step comes last, so a
+monitor that fails at 60 Hz never gets to try it. To use VRR at 1440p anyway, create `1440p-vrr` ([Options](#options))
+and restart the game. If you get a black screen, close the game and delete the file.
+
+- The PS5 can remember the changed result for your monitor. Deleting `1440p-vrr` while `vrr-on.elf` runs puts the old one
+  back, and running the test again always does.
+- **Nobody has tried `1440p-vrr` on a console yet.** It comes from reading 13.60's code. Please
+  [report](#reporting-a-problem) how it goes, with `/data/ps5-vrr-unlock.txt`.
+- Firmware 6.xx has 1440p, but Sony only added VRR for it in 7.00.
+
 ## With other payloads
 
 ### FGNG frame generation
@@ -205,6 +229,7 @@ GTA VI Unlock FPS set to a fixed 60 Hz (`refresh_hz=60`) together with VRR crash
   - Restart the game. A game that was already running keeps its old video mode.
   - On 4.51, start the game a second time.
   - On 5.02 and newer, set Settings > Screen and Video > Video Output > VRR to Automatic.
+  - Only at 1440p: see [VRR at 1440p](#vrr-at-1440p-on-firmware-700-and-newer).
   - Check that the frame rate is inside your range: see [Getting the best range](#getting-the-best-range). At 60 Hz
     output the range is narrow, or missing on 60 Hz-floor monitors.
 - **Flicker at low fps:** try the **Even** style ([LFC styles](#lfc-styles-window-and-even)). If it still flickers,

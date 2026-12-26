@@ -6,7 +6,8 @@
  *    found is kept in STATE so it can be recognised and undone later (the patch hides the key id it was found by).
  * Settings forced to 2: v_vrr on firmware before 5.02 (no VRR setting), v_vrr_monitor_type from 5.02 (the VRR
  * setting exists, but FreeSync monitors need monitor type 2).
- * On 3.00 to 4.51, vrr-on also adds 1440p to the Resolution setting (src/1440p).
+ * On 3.00 to 4.51, vrr-on also adds 1440p to the Resolution setting (src/1440p). On 7.00 and newer it can turn VRR on
+ * at 1440p for a monitor whose 1440p test had none (src/vrr1440.h).
  * Turning it off is a reboot. VRR_MODE 1 on, 2 probe (writes nothing to the console's memory: reports what the finders and the profile
  * see, for a firmware that is not supported yet). Every write is refused unless the bytes/values there are exactly
  * the expected ones. Report: /data/ps5-vrr-unlock.txt (on), /data/vrr-probe.txt + /data/vrr-probe/ (probe). */
@@ -28,6 +29,7 @@
 #include "find/find.h"
 #include "profiles.h"
 #include "state.h"
+#include "vrr1440.h"
 #include "version.h"
 #include "lfc/lfcd.h"
 #include "lfc/unlockfps.h"
@@ -524,6 +526,75 @@ static void wait_1440(void)
 static const char *add_1440(uint16_t fw) { (void)fw; return ""; }
 static void wait_1440(void) {}
 #endif
+/* VRR at 1440p on 7.00 and newer (src/vrr1440.h). With /data/ps5-vrr-unlock/1440p-vrr the test's result is changed to one
+ * with VRR, and changed again whenever the service reads its settings again; deleting the file puts it back. Without
+ * it nothing is written: a popup says once, for each result, that the test should be run again. */
+#define FORCE1440 STATEDIR "/1440p-vrr"
+#define TOLD1440 STATEDIR "/1440p-vrr-told"
+static uint64_t w_v1440; /* where the result is, 0 = not watched */
+static v1440_t w_v1440s;
+static int v1440_tick(void)
+{
+    uint32_t now;
+    if (kernel_proc_copyout(g_pid, w_v1440, &now, 4)) {
+        say("  1440p VRR: SceSysAvControl unreadable, stopping\n");
+        return 0;
+    }
+    const uint32_t v = v1440_step(&w_v1440s, now, !access(FORCE1440, F_OK));
+    if (v != now) {
+        const int rc = kernel_proc_copyin(g_pid, &v, w_v1440, 4);
+        say("  1440p VRR: test result %u -> %u rc=%d (readback %u)\n", now, v, rc, rd(w_v1440));
+        if (rc)
+            return 0;
+    }
+    return 1;
+}
+/* finds the result, and does the first change now; the popup's line about it ("" for nothing to say) */
+static const char *v1440_begin(uint16_t fw)
+{
+    static vr_region rg[256];
+    vr_table t;
+    vr_setting s;
+    if (!v1440_fw(fw))
+        return "";
+    const int nr = regions(rg, 256);
+    const vr_mem mem = {proc_read, NULL, rg, nr};
+    vr_ctx *c = nr > 0 ? vr_open(&mem, NULL) : NULL;
+    const int rc = !c || vr_find_table(c, &t) || vr_find_value(c, &t, VR_KEY_1440P, &s);
+    if (c)
+        vr_close(c);
+    uint32_t now;
+    if (rc || kernel_proc_copyout(g_pid, s.current, &now, 4) || now > 12) {
+        say("  1440p VRR: the 1440p test's result was not found, left alone\n");
+        return "";
+    }
+    say("  1440p VRR: test result %u (stored %u) at %#lx\n", now, rd(s.stored), (unsigned long)s.current);
+    w_v1440 = s.current;
+    w_v1440s = (v1440_t){0, 0, now};
+    const int able = v1440_with_vrr(now) != now;
+    if (!access(FORCE1440, F_OK)) {
+        if (!v1440_tick())
+            w_v1440 = 0;
+        return able && w_v1440 ? "VRR at 1440p is on too.\n" : "";
+    }
+    if (!able)
+        return "";
+    unsigned told = 0;
+    FILE *f = fopen(TOLD1440, "r");
+    if (f) {
+        if (fscanf(f, "%u", &told) != 1)
+            told = 0;
+        fclose(f);
+    }
+    if (told == now)
+        return "";
+    mkdir(STATEDIR, 0755);
+    if ((f = fopen(TOLD1440, "w"))) {
+        fprintf(f, "%u\n", now);
+        fclose(f);
+    }
+    return "For VRR at 1440p, run Test 1440p Output again in Video Output.\n";
+}
 static uint64_t w_sink;
 static uint8_t w_shown[MON_LEN], w_last[MON_LEN];
 /* 1 = this payload is the display watcher (watch_tick once a second from now on) */
@@ -585,13 +656,15 @@ static int tick(void)
 {
     wait_1440();
     w_on = w_on && watch_tick();
-    return w_on || w_1440;
+    if (w_v1440 && !v1440_tick())
+        w_v1440 = 0;
+    return w_on || w_1440 || w_v1440;
 }
-/* stays resident: LFC, the display watch and the wait for 1440p, in one loop (any may be off) */
+/* stays resident: LFC, the display watch, the wait for 1440p and its VRR, in one loop (any may be off) */
 static void resident(int lfc, int watching)
 {
     w_on = watching;
-    int left = w_on || w_1440;
+    int left = w_on || w_1440 || w_v1440;
     if (lfc || left)
         detach();
     if (lfc)
@@ -759,7 +832,9 @@ int main(void)
         if (name[0])
             snprintf(what, sizeof what, " " VRR_VERSION " (%s)", name);
     }
-    const char *res = add_1440(fw);
+    const char *res = add_1440(fw); /* 3.00 to 4.51 */
+    if (!res[0])
+        res = v1440_begin(fw); /* 7.00 and newer */
     const int lfc = lfc_begin();
     notify("VRR on%s%s.\n%s%s", what, !lfc ? "" : lfc_is_on() ? " + LFC" : ", LFC off", res,
            kflag_ok ? "Launch your game (restart it if it's already running)."
