@@ -34,15 +34,23 @@ on for HDMI 2.1 displays. This payload turns it on for FreeSync monitors.
   can hide it.
 - **A supported firmware:**
 
-| Firmware | Status |
-| --- | --- |
-| 4.51 | Tested by the author (FreeSync 48–165 Hz) |
-| 13.60 | Tested by a user (FreeSync 60–165 Hz, HDMI 2.0) |
-| Others | Should work: it finds what it needs on its own. If it can't, it changes nothing and tells you |
+| Firmware | VRR | 1440p | VRR at 1440p |
+| --- | --- | --- | --- |
+| 3.xx | ❌ | ✅ | ❌ |
+| 4.xx | ✅ | ✅ | ✅ |
+| 5.xx | ✅ | ❌ | ❌ |
+| 6.xx | ✅ | ✅ | ❌ |
+| 7.00-13.60 | ✅ | ✅ | ✅ |
+
+Tested on 4.51 (everything), 11.60 and 13.60 (VRR only). The rest should work but hasn't been tried. If something it
+needs isn't there, it leaves that part alone and tells you.
+
+Want to help with 3.xx, 5.xx or 6.xx? Send `vrr-probe.elf` before `vrr-on.elf` and [open an issue](../../issues) with
+`/data/vrr-probe.txt`. We also need the `/data/vrr-probe/` folder, but **only send that one privately**.
 
 On firmware 5.02 and newer, HDMI 2.1 VRR TVs already work with Sony's own VRR setting and don't need this. LFC still
-runs for them, and it can help below the TV's range. On firmware 5.00 and older, the PS5 has no VRR option at all, and
-this turns VRR on for HDMI 2.1 TVs as well.
+runs for them, and it can help below the TV's range. On firmware 4.00 to 5.00, the PS5 has no VRR option, but the
+code for it is already in there, so this turns it on for HDMI 2.1 TVs as well. 3.xx doesn't have that code.
 
 ## Quick start
 
@@ -177,8 +185,9 @@ itself.
 - The other resolutions work as before.
 - With HDR at 120 Hz the picture is sent as 4:2:2, which is what Sony does too.
 - **Only 4.51 is tested**, on one console with one monitor (MSI MAG274QRF). 4.00 to 4.50 have the same display library as
-  4.51, so they should work the same. 3.xx is older: 1440p may work there, but its display library has no VRR yet. `vrr-on.elf` looks for every part it needs first. If one is missing it says "1440p could not
-  be added" and VRR still works. Please [report](#reporting-a-problem) how it goes, with `/data/ps5-vrr-unlock.txt`.
+  4.51, so they should work the same. 3.xx is older and its display library has no VRR, so it's 1440p only there.
+  `vrr-on.elf` looks for every part it needs first. If one is missing it says "1440p could not be added" and changes
+  nothing for 1440p. Please [report](#reporting-a-problem) how it goes, with `/data/ps5-vrr-unlock.txt`.
 - If the popup says 1440p is in the list but you don't see it, your version of Settings is a different one.
   [Report that](#reporting-a-problem) too.
 - Firmware 5.xx and older than 3.00 doesn't get 1440p yet. 6.00 and newer has it already.
