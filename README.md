@@ -176,8 +176,8 @@ itself.
 - If a game is running when you send `vrr-on.elf`, 1440p is added once you close the game.
 - The other resolutions work as before.
 - With HDR at 120 Hz the picture is sent as 4:2:2, which is what Sony does too.
-- **Only 4.51 is tested**, on one console with one monitor (MSI MAG274QRF). 3.00 to 4.50 should work the same way, but
-  nobody has tried it yet. `vrr-on.elf` looks for every part it needs first. If one is missing it says "1440p could not
+- **Only 4.51 is tested**, on one console with one monitor (MSI MAG274QRF). 4.00 to 4.50 have the same display library as
+  4.51, so they should work the same. 3.xx is older: 1440p may work there, but its display library has no VRR yet. `vrr-on.elf` looks for every part it needs first. If one is missing it says "1440p could not
   be added" and VRR still works. Please [report](#reporting-a-problem) how it goes, with `/data/ps5-vrr-unlock.txt`.
 - If the popup says 1440p is in the list but you don't see it, your version of Settings is a different one.
   [Report that](#reporting-a-problem) too.
