@@ -12,6 +12,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <sys/types.h>
+#include <sys/sysctl.h>
+#include <sys/time.h>
+#include <time.h>
 #include "1440p.h"
 #include "unlock.h"
 #include "find.h"
@@ -45,7 +48,7 @@ static int service_find(pid_t pid, const vr_region *rg, int nr)
     }
     if (!rc) {
         memcpy(s_code, SERVICE, sizeof s_code);
-        relocate(s_code, s_at, SERVICE_RELOC, COUNT(SERVICE_RELOC), sym);
+        relocate(s_code, s_at, SERVICE_RELOC, COUNT(SERVICE_RELOC), sym, 0);
         for (int i = 0; i < COUNT(EDITS); i++) memcpy(s_orig[i], b + (sym[EDITS[i].at] - code->s), EDITS[i].n);
     }
     free(b);
@@ -96,24 +99,58 @@ static uint8_t *kernel_read(size_t size)
     }
     return b;
 }
+/* up to 0x400 bytes, or our code */
+_Static_assert(sizeof CAVE >= 0x400, "kput");
 static int kput(uint64_t a, const void *src, size_t n)
 {
-    unsigned char b[sizeof CAVE];
+    unsigned char b[sizeof CAVE + MAX_LEAS * STUB];
     (void)kernel_copyin(src, (intptr_t)a, n);
     return !kernel_copyout((intptr_t)a, b, n) && !memcmp(b, src, n);
 }
+static int kput_data(uint64_t a, const unsigned char *src, size_t n)
+{
+    int ok = 1;
+    for (size_t o = 0; ok && o < n; o += 0x400) ok = kput(a + o, src + o, n - o < 0x400 ? n - o : 0x400);
+    return ok;
+}
+/* a page of normal kernel memory that is ours for good: a pipe's buffer the pipe forgets about. 0 = none.
+ * Our data can't be next to our code: after Rest Mode the hypervisor lets the kernel's code only run (kernel.s) */
+#define PAGE 0x4000
+static uint64_t keep_page(void)
+{
+    static char zero[0x10000];
+    uint64_t found = 0;
+    int fd[2];
+    if (pipe2(fd, O_NONBLOCK)) return 0;
+    if (write(fd[1], zero, sizeof zero) >= PAGE) {
+        const uint64_t p = (uint64_t)kernel_get_proc_file(-1, fd[0]), buf = in_kernel(p) ? k64(p + 0x10) : 0;
+        const uint64_t pa = in_kernel(buf) && !(buf & (PAGE - 1)) ? kextract(buf) : 0;
+        int whole = pa && !(pa & (PAGE - 1)) && pa < PA_END;
+        for (uint64_t o = 0; whole && o < PAGE; o += 0x1000) whole = kextract(buf + o) == pa + o;
+        if (whole) {
+            put64(p + 0x10, 0); /* closing the pipe no longer gives the buffer back */
+            if (!k64(p + 0x10)) found = dmap(pa);
+        }
+    }
+    close(fd[0]);
+    close(fd[1]);
+    return found;
+}
 static int kernel_on(void)
 {
-    static unsigned char cave[sizeof CAVE], b[sizeof CAVE];
-    unsigned char c[5];
+    static unsigned char cave[sizeof CAVE + MAX_LEAS * STUB], b[sizeof cave], data[D_STARTS + D_MODES * 4];
+    struct lea lea[MAX_LEAS];
+    unsigned char c[LEA];
     uint32_t cave_at = 0;
     const size_t size = kdata - ktext;
     uint8_t *code = kernel_read(size);
     if (!code) { step("  the kernel's code can't be read\n"); return 0; }
     const int bad = kernel_syms(code, size, sym, &cave_at, say);
+    const uint32_t table[2] = {sym[S_TIMING], sym[S_START]};
+    const int leas = bad ? 0 : find_leas(code, size, table, lea);
     const uint8_t filler = code[size - 1];
     free(code);
-    if (bad) { step("  this firmware's kernel is not known: NOTHING written\n"); return 0; }
+    if (bad || leas < 2) { step("  this firmware's kernel is not known: NOTHING written\n"); return 0; }
     /* can all of it be written, and is it still what was found? */
     for (int i = 0; i < COUNT(SITES); i++) {
         const uint32_t at = sym[SITES[i].at];
@@ -121,21 +158,30 @@ static int kernel_on(void)
         if (!is_open(ktext + at, 5, 1)) { step("  %s: can't be written\n", SITES[i].name); return 0; }
         if (kernel_copyout((intptr_t)(ktext + at), b, 5) || memcmp(b, c, 5)) { step("  %s: unexpected code\n", SITES[i].name); return 0; }
     }
-    memcpy(cave, CAVE, sizeof cave);
-    relocate(cave, cave_at, CAVE_RELOC, COUNT(CAVE_RELOC), sym);
-    for (int i = 0; i < COUNT(TABS); i++) { /* the tables are written through the direct map: they are read-only */
-        const uint64_t a = ktext + sym[TABS[i].at], pa = kextract(a);
-        if (!pa || kextract(a + TABS[i].n - 1) != pa + TABS[i].n - 1) { step("  %s: not found\n", TABS[i].name); return 0; }
-        const uint64_t d = dmap(pa);
-        if (kernel_copyout((intptr_t)d, b, TABS[i].n) || memcmp(b, CAVE + CAVE_OFF + TABS[i].pos, TABS[i].n)) { step("  %s: unexpected table\n", TABS[i].name); return 0; }
-        memcpy(cave + CAVE_VAR + 8 + i * 8, &d, 8);
-    }
+    for (int i = 0; i < leas; i++)
+        if (!is_open(ktext + lea[i].at, LEA, 1)) { step("  table use %d: can't be written\n", i); return 0; }
+    if (sym[S_DEPTH] < size || sym[S_COLOUR] < size || sym[S_HIGHRATE] < size) { step("  chip colour: unexpected place\n"); return 0; }
     const uint64_t at = ktext + cave_at;
     if (!is_open(at, sizeof cave, 1) || kernel_copyout((intptr_t)at, b, sizeof b)) { step("  padding can't be used\n"); return 0; }
     for (size_t i = 0; i < sizeof b; i++)
         if (b[i] != filler) { step("  padding is in use\n"); return 0; }
-    /* the hooks, then the calls that go to them. They do nothing until the service switches them on */
-    int ok = kput(at, cave, sizeof cave), n = 0;
+    /* the data: ours, and copies of the kernel's two tables, which must have 1080p where we expect it */
+    memcpy(data, DATA, sizeof DATA);
+    if (kernel_copyout((intptr_t)(ktext + table[0]), data + D_TIMINGS, D_MODES * 152) || kernel_copyout((intptr_t)(ktext + table[1]), data + D_STARTS, D_MODES * 4)
+        || !tables_are(data, D_TOFF)) { step("  unexpected timing tables\n"); return 0; }
+    const uint64_t page = keep_page();
+    if (!page || !kput_data(page, data, sizeof data)) { step("  no memory\n"); return 0; }
+    memset(cave, filler, sizeof cave);
+    memcpy(cave, CAVE, sizeof CAVE);
+    relocate(cave, cave_at, CAVE_RELOC, COUNT(CAVE_RELOC), sym, page);
+    for (int i = 0; i < leas; i++) lea_stub(&lea[i], page + (lea[i].table ? D_STARTS : D_TIMINGS), cave + sizeof CAVE + i * STUB);
+    /* the hooks, then what goes to them. They do nothing until the service switches them on */
+    int ok = kput(at, cave, sizeof cave), n = 0, m = 0;
+    while (ok && m < leas) {
+        lea_call(&lea[m], cave_at + (uint32_t)sizeof CAVE + (uint32_t)m * STUB, c);
+        ok = kput(ktext + lea[m].at, c, LEA);
+        m++;
+    }
     while (ok && n < COUNT(SITES)) {
         call_to(sym[SITES[n].at], cave_at + SITES[n].hook, c);
         ok = kput(ktext + sym[SITES[n].at], c, 5);
@@ -143,11 +189,22 @@ static int kernel_on(void)
     }
     if (!ok) { /* the hooks themselves stay: something may be in one right now */
         while (n--) { call_to(sym[SITES[n].at], sym[SITES[n].orig], c); (void)kput(ktext + sym[SITES[n].at], c, 5); }
+        while (m--) (void)kput(ktext + lea[m].at, lea[m].was, LEA);
         step("  kernel: a write failed, put back\n");
         return 0;
     }
-    step("  kernel: %d calls changed\n", n);
+    step("  kernel: %d calls and %d table uses changed\n", n, m);
     return 1;
+}
+
+/* The hypervisor is loaded again on a wake, and whether it can still be changed after that is not known */
+static int slept(void)
+{
+    struct timespec now, up;
+    struct timeval boot;
+    size_t n = sizeof boot;
+    if (clock_gettime(CLOCK_REALTIME, &now) || clock_gettime(CLOCK_MONOTONIC, &up) || sysctlbyname("kern.boottime", &boot, &n, NULL, 0)) return 0;
+    return was_asleep((double)now.tv_sec + (double)now.tv_nsec / 1e9, (double)up.tv_sec + (double)up.tv_nsec / 1e9, (double)boot.tv_sec);
 }
 
 int res1440_fw(uint16_t fw) { return unlock_for(fw) != NULL; }
@@ -161,6 +218,7 @@ int res1440_on(uint16_t fw, pid_t pid, const vr_region *rg, int nr)
         say("  1440p: %s\n", state == 1 ? "already on" : "the display service is not as expected, NOTHING written");
         return state == 1 ? RES1440_ON : RES1440_NO;
     }
+    if (slept()) { say("  1440p: the PS5 was in Rest Mode since it started, NOTHING written\n"); return RES1440_SLEPT; }
     ktext = (uint64_t)KERNEL_ADDRESS_TEXT_BASE;
     kdata = (uint64_t)KERNEL_ADDRESS_DATA_BASE;
     uint64_t cores[2];

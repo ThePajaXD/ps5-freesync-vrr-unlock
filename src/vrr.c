@@ -504,6 +504,7 @@ static const char *add_1440(uint16_t fw)
     switch (res1440_on(fw, g_pid, rg, regions(rg, 256))) {
     case RES1440_ON: return "1440p is in the Resolution list.\n";
     case RES1440_REBOOT: return "1440p went wrong: restart the PS5 before you start a game.\n";
+    case RES1440_SLEPT: return "1440p needs a PS5 restart after Rest Mode.\n";
     default: return "1440p could not be added.\n";
     }
 }

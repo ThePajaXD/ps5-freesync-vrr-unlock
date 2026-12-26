@@ -11,7 +11,10 @@
 #include <ctype.h>
 #include <stdarg.h>
 #include "../src/1440p/find.h"
-#define CAVE_AT 0xbfe100u
+#define CAVE_AT 0xbfe000u /* a page of its own: the hooks can only run, as on the console after Rest Mode */
+#define DATA_AT 0x3000000u
+#define TIMING_AT 0x1290000u
+#define START_AT 0x1430000u
 static uint32_t sym[S_ALL];
 static unsigned char *k; /* the "kernel" */
 static int bad;
@@ -61,14 +64,19 @@ static struct regs go(unsigned long at, const void *di, const void *si, uint64_t
 }
 static int tables(unsigned pos)
 {
-    int ok = 1;
-    for (int i = 0; i < 4; i++) ok &= !memcmp(k + sym[TABS[i].at], CAVE + pos + TABS[i].pos, TABS[i].n);
-    return ok;
+    static uint8_t want[D_STARTS + D_MODES * 4]; /* every other mode stays as the kernel has it */
+    memcpy(want + D_TIMINGS, k + TIMING_AT, D_MODES * 152);
+    memcpy(want + D_STARTS, k + START_AT, D_MODES * 4);
+    memcpy(want + D_TIMINGS + 8 * 152, DATA + pos, 152);
+    memcpy(want + D_TIMINGS + 46 * 152, DATA + pos + 152, 152);
+    memcpy(want + D_STARTS + 8 * 4, DATA + pos + 304, 4);
+    memcpy(want + D_STARTS + 46 * 4, DATA + pos + 308, 4);
+    return tables_are(k + DATA_AT, pos) && !memcmp(k + DATA_AT + D_TIMINGS, want + D_TIMINGS, D_MODES * 156);
 }
 static int pick(int on) /* what the service sends */
 {
     const uint64_t v = 0xb1440aul + (unsigned)on;
-    return go(site("pixel clock", 0), (void *)v, NULL, 0, v).skip == 1 && tables(on ? CAVE_ON : CAVE_OFF);
+    return go(site("pixel clock", 0), (void *)v, NULL, 0, v).skip == 1 && tables(on ? D_TON : D_TOFF);
 }
 
 static void hooks(int on)
@@ -85,10 +93,10 @@ static void hooks(int on)
         uint32_t t[40], was[40];
         for (int other = 0; other < 2; other++) {
             memset(t, 0x5a, sizeof t);
-            memcpy(t, CAVE + CAVE_OFF + 152 * hz, 152);
+            memcpy(t, DATA + D_TOFF + 152 * hz, 152);
             if (other) t[1] = 4399;
             memcpy(was, t, sizeof t);
-            if (on && !other) memcpy(was, CAVE + CAVE_ON + 152 * hz, 152);
+            if (on && !other) memcpy(was, DATA + D_TON + 152 * hz, 152);
             check(go(site("display timing", 0), t, NULL, 0, 0).a == 1 && !memcmp(t, was, sizeof t), what);
         }
         /* link clock */
@@ -129,7 +137,7 @@ static void hooks(int on)
             const int more = hz ? 88 : 0;
             const unsigned char *p = m + 0x25 + 4 + more;
             check(m[8] == o[8] + more && m[0x22] == o[0x22] + more && m[0x24] == o[0x24] + more / 4, what);
-            check(!hz || !memcmp(m + 0x25 + 4, CAVE + CAVE_GEOM, 88), what);
+            check(!hz || !memcmp(m + 0x25 + 4, DATA + D_GEOM, 88), what);
             check(!memcmp(p, rec[1], 4) && p[7] == (hz ? 5 : 4) && !p[11] && !p[15] && k[sym[S_HIGHRATE]] == 1, what);
         }
     }
@@ -142,7 +150,7 @@ static void own_function(unsigned char *fn, const unsigned char *names)
 {
     for (int i = 0; i < N; i++) fn[i] = (unsigned char)(i * 7 + 3);
     memcpy(fn, "function g(e,t){var", 19);
-    for (const uint8_t *l = CAVE + CAVE_NAMES; l[0] | l[1]; l += 2) fn[(l[0] | l[1] << 8) & 0xfff] = names ? names[l[1] >> 4] : 0;
+    for (const uint8_t *l = DATA + D_MENUOLDNAMES; l[0] | l[1]; l += 2) fn[(l[0] | l[1] << 8) & 0xfff] = names ? names[l[1] >> 4] : 0;
 }
 static void menu(void)
 {
@@ -152,7 +160,7 @@ static void menu(void)
     uint64_t h = 0xcbf29ce484222325ull;
     own_function(fn, NULL);
     for (int i = 0; i < N; i++) h = (h ^ fn[i]) * 0x100000001b3ull;
-    memcpy(k + CAVE_AT + CAVE_HASH, &h, 8);
+    memcpy(k + DATA_AT + D_MENUHASH, &h, 8);
     ub = b;
     for (size_t v = 0; v < 3 * (sizeof at / sizeof at[0]); v++) {
         const uint32_t p = at[v / 3];
@@ -172,7 +180,7 @@ static void menu(void)
             check(!go(site("menu script", 0), b, (void *)(uintptr_t)us, 0, 0).a && stores == !changed, "menu entry only in its own function");
             if (changed) check(!memcmp(was, b + p, N), "another function stays");
             else {
-                const unsigned char *n = names[v % 3], *m = CAVE + CAVE_MENU;
+                const unsigned char *n = names[v % 3], *m = DATA + D_MENUNEW;
                 int same = b[p + 9] == was[9];
                 for (int j = 0; j < N; j++) {
                     const int name = j > 0 && j < N - 2 && m[j + 1] == '(' && m[j + 2] == ')' && !isalnum(m[j - 1]) && m[j - 1] != '.';
@@ -247,10 +255,40 @@ static void finder(void)
     for (int i = 0; i < S_ALL; i++) v[i] = 0x402000;
     v[S_BASE_END] = res + EDITS[0].n;
     memcpy(c + 0x6000, SERVICE, sizeof SERVICE);
-    relocate(c + 0x6000, us, SERVICE_RELOC, COUNT(SERVICE_RELOC), v);
+    relocate(c + 0x6000, us, SERVICE_RELOC, COUNT(SERVICE_RELOC), v, 0);
     check(!service_is_on(c, sizeof c, 0x401000), "service code that isn't used");
     jump_to(c + 0x500, EDITS[0].n, res, us + EDITS[0].to);
     check(service_is_on(c, sizeof c, 0x401000), "service code that is on");
+}
+/* the table uses: a lea for each register, both tables, and the call that replaces it gives the same register the copy */
+static void leas(void)
+{
+    static uint8_t b[0x2000];
+    const uint32_t table[2] = {0x1800, 0x1c00};
+    struct lea l[MAX_LEAS];
+    memset(b, 0x90, sizeof b);
+    int n = 0;
+    for (int r = 0; r < 16 && n < MAX_LEAS; r += r == 3 ? 2 : 1, n++) { /* not rsp */
+        const uint32_t at = 0x100 + (uint32_t)n * 0x20, d = table[n & 1] - at - LEA;
+        const uint8_t c[3] = {(uint8_t)(r > 7 ? 0x4c : 0x48), 0x8d, (uint8_t)(5 | (r & 7) << 3)};
+        memcpy(b + at, c, 3); memcpy(b + at + 3, &d, 4);
+    }
+    check(find_leas(b, sizeof b, table, l) == MAX_LEAS, "table uses found");
+    for (int i = 0; i < MAX_LEAS; i++) {
+        const int r = i < 4 ? i : i + 1;
+        uint8_t s[STUB], c[LEA];
+        uint64_t to;
+        lea_stub(&l[i], 0x1122334455667788ull, s);
+        memcpy(&to, s + 2, 8);
+        check(l[i].at == 0x100u + (uint32_t)i * 0x20 && l[i].table == (i & 1) && to == 0x1122334455667788ull, "table use");
+        check(s[0] == (r > 7 ? 0x49 : 0x48) && s[1] == 0xb8 + (r & 7) && s[10] == 0xc3, "same register");
+        lea_call(&l[i], 0x1000, c);
+        check(c[0] == 0xe8 && l[i].at + 5 + get32(c + 1) == 0x1000 && c[5] == 0x66 && c[6] == 0x90, "call instead of a table use");
+    }
+    memcpy(b + 0x1000, b + 0x100, LEA);
+    const uint32_t d = table[0] - 0x1000 - LEA;
+    memcpy(b + 0x1003, &d, 4);
+    check(find_leas(b, sizeof b, table, l) == -1, "too many table uses");
 }
 static uint8_t *file(const char *name, size_t max, size_t *n)
 {
@@ -272,6 +310,9 @@ int main(int argc, char **argv)
         uint8_t *b = file(argv[1], 0xc00000, &n);
         int no = kernel_syms(b, n, s, &room, out);
         printf("kernel: %s, room at %#x\n", no ? "NOT known" : "everything found", room);
+        struct lea l[MAX_LEAS];
+        const int uses = no ? 0 : find_leas(b, n, (const uint32_t[2]){s[S_TIMING], s[S_START]}, l);
+        for (int i = 0; i < uses; i++) printf("table %d used at %#x\n", l[i].table, l[i].at);
         if (argc > 2) {
             b = file(argv[2], 0x1000000, &n);
             const int bad_s = service_syms(b, n, 0x400000, 0x538000, none, sizeof none, s, &room, out);
@@ -286,17 +327,24 @@ int main(int argc, char **argv)
     /* made-up places for everything the hooks use */
     static const struct { int s; uint32_t at; } where[] = {
         {S_SEND, 0x9a1000}, {S_PCLKCHK, 0x611000}, {S_VALID, 0x2a8000}, {S_REQCOPY, 0x2ab000}, {S_DPCHK, 0xb95000}, {S_DECRYPT, 0x2be000},
-        {S_COPYIN, 0x26f000}, {S_COPYOUT, 0x26e000}, {S_DEPTH, 0x33c5000}, {S_COLOUR, 0x33c5100}, {S_HIGHRATE, 0x33c5200}, {S_FMTTIM, 0x240},
-        {S_ENT8, 0x1290000}, {S_ENT46, 0x1291000}, {S_START8, 0x1430000}, {S_START46, 0x1430100}};
+        {S_COPYIN, 0x26f000}, {S_COPYOUT, 0x26e000}, {S_DEPTH, 0x33c5000}, {S_COLOUR, 0x33c5100}, {S_HIGHRATE, 0x33c5200}, {S_FMTTIM, 0x240}};
     for (size_t i = 0; i < sizeof where / sizeof where[0]; i++) sym[where[i].s] = where[i].at;
     memcpy(k + CAVE_AT, CAVE, sizeof CAVE);
-    for (int i = 0; i < COUNT(CAVE_RELOC); i++) check(sym[CAVE_RELOC[i].sym] != 0, "an address the hooks need");
-    relocate(k + CAVE_AT, CAVE_AT, CAVE_RELOC, COUNT(CAVE_RELOC), sym);
-    for (int i = 0; i < 4; i++) {
-        const uint64_t a = (uint64_t)(uintptr_t)(k + sym[TABS[i].at]);
-        memcpy(k + sym[TABS[i].at], CAVE + CAVE_OFF + TABS[i].pos, TABS[i].n);
-        memcpy(k + CAVE_AT + CAVE_VAR + 8 + i * 8, &a, 8);
-    }
+    for (int i = 0; i < COUNT(CAVE_RELOC); i++) check(CAVE_RELOC[i].abs == 2 || sym[CAVE_RELOC[i].sym] != 0, "an address the hooks need");
+    relocate(k + CAVE_AT, CAVE_AT, CAVE_RELOC, COUNT(CAVE_RELOC), sym, (uint64_t)(uintptr_t)(k + DATA_AT));
+    /* the kernel's tables, and our copies */
+    for (uint32_t i = 0; i < D_MODES * 38; i++) memcpy(k + TIMING_AT + i * 4, &(uint32_t){i * 2654435761u}, 4);
+    for (uint32_t i = 0; i < D_MODES; i++) memcpy(k + START_AT + i * 4, &(uint32_t){i + 1000}, 4);
+    memcpy(k + TIMING_AT + 8 * 152, DATA + D_TOFF, 152); memcpy(k + TIMING_AT + 46 * 152, DATA + D_TOFF + 152, 152);
+    memcpy(k + START_AT + 8 * 4, DATA + D_TOFF + 304, 4); memcpy(k + START_AT + 46 * 4, DATA + D_TOFF + 308, 4);
+    memcpy(k + DATA_AT, DATA, sizeof DATA);
+    memcpy(k + DATA_AT + D_TIMINGS, k + TIMING_AT, D_MODES * 152);
+    memcpy(k + DATA_AT + D_STARTS, k + START_AT, D_MODES * 4);
+    check(tables_are(k + DATA_AT, D_TOFF) && !tables_are(k + DATA_AT, D_TON), "tables as they were");
+    leas();
+    /* only running is allowed now, where the PC can do that (memory protection keys); a read of the hooks crashes */
+    if (mprotect(k + CAVE_AT, 0x1000, PROT_EXEC)) perror("run only");
+    puts(__builtin_cpu_supports("pku") ? "hooks can only run" : "this PC can't stop reads of the hooks");
     stub(site("chip setup", 1), (uintptr_t)f_send);
     stub(site("pixel clock", 1), (uintptr_t)f_clock);
     stub(site("display timing", 1), (uintptr_t)f_valid);
@@ -312,6 +360,10 @@ int main(int argc, char **argv)
     hooks(0);
     menu();
     finder();
+    /* times read on a console: just started, after two sleeps; then a clock that is a bit off */
+    check(!was_asleep(1798312230.431, 137.622, 1798312092), "not asleep yet");
+    check(was_asleep(1798312378.224, 286.827, 1798312122) && was_asleep(1798311772.952, 249.626, 1798311550), "was asleep");
+    check(!was_asleep(1798312230, 137.6, 1798312094) && !was_asleep(1798312230, 137.6, 1798312000), "clock a bit off or set later");
     puts(bad ? "1440p hooks: FAILED" : "1440p hooks: ok");
     return bad;
 }

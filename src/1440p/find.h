@@ -16,7 +16,7 @@ struct print {
     unsigned short ngive;
     struct { unsigned char kind, sym; unsigned short at; } give[8];
 };
-struct reloc { unsigned short at; unsigned char sym, abs; int add; };
+struct reloc { unsigned short at; unsigned char sym, abs; int add; }; /* abs: 0 = from there, 1 = absolute, 2 = in DATA */
 
 #include "data.h"
 #include "prints.h"
@@ -72,10 +72,11 @@ static uint32_t find_room(const uint8_t *b, size_t size, size_t n, uint32_t alig
     s = (s + 16 + align - 1) & ~(size_t)(align - 1);
     return s < size && size - s >= n ? (uint32_t)s : 0;
 }
-/* our code, for the address `at` it goes to, with the addresses it needs filled in */
-static void relocate(uint8_t *code, uint32_t at, const struct reloc *r, int n, const uint32_t *sym)
+/* our code, for the address `at` it goes to, with the addresses it needs filled in; `data` = where DATA is */
+static void relocate(uint8_t *code, uint32_t at, const struct reloc *r, int n, const uint32_t *sym, uint64_t data)
 {
     for (int i = 0; i < n; i++) {
+        if (r[i].abs == 2) { const uint64_t d = data + (uint64_t)r[i].add; memcpy(code + r[i].at, &d, 8); continue; }
         const uint32_t v = sym[r[i].sym] + (uint32_t)r[i].add - (r[i].abs ? 0 : at + r[i].at);
         memcpy(code + r[i].at, &v, 4);
     }
@@ -94,6 +95,50 @@ static void jump_to(uint8_t *b, unsigned n, uint32_t at, uint32_t to)
     b[0] = 0xe9;
 }
 
+/* The kernel's two timing tables are read-only, so 1440p has copies of them. Every place that takes a table's address
+ * (lea, 7 bytes) becomes a call of a few bytes of ours that put the copy's address in the same register instead. */
+enum { LEA = 7, MAX_LEAS = 12, STUB = 12 };
+struct lea { uint32_t at; uint8_t was[LEA], table; }; /* table: 0 = timings, 1 = starts */
+/* all of them in the code b. -1 = one uses a table in a way we don't know, or there are too many */
+static int find_leas(const uint8_t *b, size_t size, const uint32_t table[2], struct lea *l)
+{
+    int n = 0;
+    for (size_t i = 0; i + LEA <= size; i++) {
+        if ((b[i] & 0xfb) != 0x48 || b[i + 1] != 0x8d || (b[i + 2] & 0xc7) != 5) continue;
+        const uint32_t to = (uint32_t)i + LEA + get32(b + i + 3);
+        for (uint8_t t = 0; t < 2; t++) {
+            if (to != table[t]) continue;
+            if (n == MAX_LEAS) return -1;
+            l[n].at = (uint32_t)i;
+            l[n].table = t;
+            memcpy(l[n++].was, b + i, LEA);
+        }
+    }
+    return n;
+}
+/* a call of 5 bytes and a 2 byte nop */
+static void lea_call(const struct lea *l, uint32_t to, uint8_t b[LEA])
+{
+    call_to(l->at, to, b);
+    b[5] = 0x66;
+    b[6] = 0x90;
+}
+/* 1 = the copies in the data d have what is at `pos` (D_TOFF or D_TON) for the modes 8 and 46 */
+static int tables_are(const uint8_t *d, unsigned pos)
+{
+    return !memcmp(d + D_TIMINGS + 8 * 152, d + pos, 152) && !memcmp(d + D_TIMINGS + 46 * 152, d + pos + 152, 152)
+        && !memcmp(d + D_STARTS + 8 * 4, d + pos + 304, 4) && !memcmp(d + D_STARTS + 46 * 4, d + pos + 308, 4);
+}
+/* mov reg, to; ret */
+static void lea_stub(const struct lea *l, uint64_t to, uint8_t s[STUB])
+{
+    s[0] = l->was[0] & 4 ? 0x49 : 0x48;
+    s[1] = 0xb8 | (l->was[2] >> 3 & 7);
+    memcpy(s + 2, &to, 8);
+    s[10] = 0xc3;
+    s[11] = 0xcc;
+}
+
 /* everything in the kernel's code (from its start), and where the hooks can go. The number of problems */
 static int kernel_syms(const uint8_t *b, size_t size, uint32_t *sym, uint32_t *cave, log_f log)
 {
@@ -101,11 +146,7 @@ static int kernel_syms(const uint8_t *b, size_t size, uint32_t *sym, uint32_t *c
     if (bad) return bad;
     sym[S_FMTTIM] = sym[S_BUF_TIM] - sym[S_BUF_FMT];
     if (sym[S_FMTTIM] < 8 || sym[S_FMTTIM] > 0x1000) { log("  link format: unexpected place\n"); bad++; }
-    sym[S_ENT8] = sym[S_TIMING] + 8 * 0x98;    /* their contents are checked before they are used */
-    sym[S_ENT46] = sym[S_TIMING] + 46 * 0x98;
-    sym[S_START8] = sym[S_START] + 8 * 4;
-    sym[S_START46] = sym[S_START] + 46 * 4;
-    *cave = find_room(b, size, sizeof CAVE, 0x100);
+    *cave = find_room(b, size, sizeof CAVE + MAX_LEAS * STUB, 0x100);
     if (!*cave) { log("  no room after the kernel's code\n"); bad++; }
     for (int i = 0; i < S_KERNEL; i++)
         if (!sym[i]) { log("  number %d is missing\n", i); bad++; }
@@ -132,6 +173,9 @@ static int service_syms(const uint8_t *b, size_t size, uint32_t base, uint32_t d
         if (!sym[i]) { log("  number %d is missing\n", i); bad++; }
     return bad;
 }
+/* 1 = the console was in Rest Mode since it started: a wake moves the start time (kern.boottime) on by the time asleep,
+ * but not the uptime. Seen on 4.51: within a second before, 27 and 30 s apart after sleeps of about that long */
+static int was_asleep(double now, double uptime, double boottime) { return boottime - (now - uptime) > 5; }
 /* 1 = our code is in the service and it is used */
 static int service_is_on(const uint8_t *b, size_t size, uint32_t base)
 {

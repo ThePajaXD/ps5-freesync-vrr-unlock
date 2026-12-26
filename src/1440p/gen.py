@@ -25,15 +25,13 @@ SITES = [
     ('mode request', 'AT_REQ', 'REQCOPY', 'h_req'),
     ('pixel clock', 'AT_PCLK', 'PCLKCHK', 'h_pclk'),
     ('chip setup', 'AT_ICC', 'SEND', 'h_icc')]
-# the kernel's timing tables the switch changes: name, the place, size (their contents: TOFF and TON in kernel.s, in order)
-TABS = [('timing 8', 'ENT8', 152), ('timing 46', 'ENT46', 152), ('start 8', 'START8', 4), ('start 46', 'START46', 4)]
 # jumps in the service: name, the place, how many bytes the jump replaces, where to
 EDITS = [
     ('resolution', 'E_BASE', 18, 'c_base'), ('HDR settings', 'E_KEEP', 11, 'c_keep'), ('HDR format', 'E_HDR', 9, 'c_hdr'),
     ('ready signal', 'E_SIG', 9, 'c_sig'), ('full change', 'E_FULL', 6, 'c_full')]
 # everything found on the console: in the kernel (from the start of its code), then in the service (addresses, RES a number)
 KSYMS = ('AT_MENU AT_TIM AT_TIM1 AT_TIM2 AT_LINK AT_FMT AT_REQ AT_PCLK AT_ICC DECRYPT VALID PCLKCHK DPCHK REQCOPY SEND COPYIN '
-         'COPYOUT DEPTH COLOUR HIGHRATE TIMING START BUF_TIM BUF_FMT FMTTIM ENT8 ENT46 START8 START46').split()
+         'COPYOUT DEPTH COLOUR HIGHRATE TIMING START BUF_TIM BUF_FMT FMTTIM').split()
 SSYMS = ('E_BASE E_KEEP E_HDR E_SIG E_FULL BASE_END KEEP_END HDR_OTHER HDR_RGB HDR_SET HDR_422 SIG_END FULL_END GETFD IOCTL '
          'RES LAST').split()
 
@@ -43,24 +41,31 @@ def run(*args):
 
 
 def assemble(tmp, name, syms):
-    """the code with 0 where an address from the console goes, those places, and where our own names are"""
-    o, raw = (os.path.join(tmp, name + e) for e in ('.o', '.bin'))
+    """the code and its data with 0 where an address from the console goes, those places, and where our own names are"""
+    o, raw, rawdata = (os.path.join(tmp, name + e) for e in ('.o', '.bin', '.data'))
     run('as', '-I', tmp, '-o', o, os.path.join(HERE, name + '.s'))
     run('objcopy', '-O', 'binary', '-j', '.text', o, raw)
+    run('objcopy', '-O', 'binary', '-j', '.data', o, rawdata)
     with open(raw, 'rb') as f:
         code = bytearray(f.read())
+    with open(rawdata, 'rb') as f:
+        data = f.read()
     own = {p[2]: int(p[0], 16) for p in map(str.split, run('nm', o).splitlines()) if len(p) == 3}
     relocs = []
     for m in re.finditer(r'^([0-9a-f]+) +[0-9a-f]+ +R_X86_64_(\w+) +[0-9a-f]+ +(\S+) ([+-]) ([0-9a-f]+)$', run('readelf', '-rW', o), re.M):
         at, kind, sym, add = int(m[1], 16), m[2], m[3], int(m[4] + m[5], 16)
-        assert kind in ('PC32', 'PLT32', '32S'), m[0]
+        assert kind in ('PC32', 'PLT32', '32S', '64') and sym != '.data' and (kind == '64') == (sym == 'DATA'), m[0]
+        if kind == '64':  # our data
+            relocs.append((at, 0, None, 2, add))
+            code[at:at + 8] = bytes(8)
+            continue
         if sym in own or sym == '.text':
             assert kind != '32S'
             code[at:at + 4] = (own.get(sym, 0) + add - at).to_bytes(4, 'little', signed=True)
         else:
             relocs.append((at, syms.index(sym), sym, int(kind == '32S'), add))
             code[at:at + 4] = bytes(4)
-    return bytes(code), sorted(relocs), own
+    return bytes(code), data, sorted(relocs, key=lambda r: r[0]), own
 
 
 def c_lines(b):
@@ -69,13 +74,13 @@ def c_lines(b):
 
 def names(label, where):
     """a list for h_menu: which name (upper 4 bits) is where, 0 = end"""
-    return '%s: .short %s\n' % (label, ', '.join(['%#x' % (n << 12 | at) for n, k in enumerate(MENUNAMES) for at in where.get(k, [])] + ['0']))
+    return '.set %s, . - data0\n    .short %s\n' % (label, ', '.join(['%#x' % (n << 12 | at) for n, k in enumerate(MENUNAMES) for at in where.get(k, [])] + ['0']))
 
 
 def c_code(name, code, relocs):
     out = 'static const unsigned char %s[%d] = {\n%s};\n' % (name, len(code), c_lines(code))
     out += 'static const struct reloc %s_RELOC[%d] = {\n' % (name, len(relocs))
-    return out + ''.join('    {%d, S_%s, %d, %d},\n' % (at, sym, a, add) for at, _, sym, a, add in relocs) + '};\n'
+    return out + ''.join('    {%d, %s, %d, %d},\n' % (at, 'S_' + sym if sym else '0', a, add) for at, _, sym, a, add in relocs) + '};\n'
 
 
 def main():
@@ -91,23 +96,18 @@ def main():
             f.write(menu[:-1] + b' ' * (MENULEN - len(menu)) + b'}')
         with open(os.path.join(tmp, 'names.inc'), 'w') as f:
             f.write('.set MENUHASHVALUE, %#x\n' % MENUHASH + names('MENUOLDNAMES', MENUNAMES) + names('MENUNEWNAMES', new))
-        cave, krel, k = assemble(tmp, 'kernel', KSYMS)
-        code, srel, s = assemble(tmp, 'service', SSYMS)
+        cave, data, krel, k = assemble(tmp, 'kernel', KSYMS)
+        code, _, srel, s = assemble(tmp, 'service', SSYMS)
     out = '/* made by gen.py from kernel.s, service.s and menu.js: change those, not this */\n'
     out += 'enum { %s, S_KERNEL, /* the kernel */\n       %s, S_ALL }; /* the display service */\n' % (
         ', '.join('S_' + n for n in KSYMS), ', '.join('S_' + n for n in SSYMS))
-    out += '#define CAVE_VAR %d /* the switch and the table addresses */\n' % k['var']
-    for name, sym in (('CAVE_OFF', 'TOFF'), ('CAVE_ON', 'TON'), ('CAVE_GEOM', 'geom'), ('CAVE_HASH', 'MENUHASH'),
-                      ('CAVE_MENU', 'MENUNEW'), ('CAVE_NAMES', 'MENUOLDNAMES')):
-        out += '#define %s %d\n' % (name, k[sym])
+    for sym in ('ON', 'GEOM', 'TOFF', 'TON', 'MENUHASH', 'MENUNEW', 'MENUOLDNAMES', 'TIMINGS', 'STARTS', 'MODES'):
+        out += '#define D_%s %d\n' % (sym, k[sym])
+    assert len(data) == k['TIMINGS']
+    out += 'static const unsigned char DATA[%d] = { /* then come TIMINGS and STARTS */\n%s};\n' % (len(data), c_lines(data))
     out += c_code('CAVE', cave, krel)
     out += 'static const struct { const char *name; unsigned char at, orig; unsigned short hook; } SITES[%d] = {\n' % len(SITES)
     out += ''.join('    {"%s", S_%s, S_%s, %#x},\n' % (n, at, orig, k[hook]) for n, at, orig, hook in SITES)
-    out += '};\nstatic const struct { const char *name; unsigned char at; unsigned short n, pos; } TABS[%d] = {\n' % len(TABS)
-    pos = 0
-    for name, at, n in TABS:
-        out += '    {"%s", S_%s, %d, %d},\n' % (name, at, n, pos)
-        pos += n
     out += '};\n' + c_code('SERVICE', code, srel)
     out += 'static const struct { const char *name; unsigned char at, n; unsigned short to; } EDITS[%d] = {\n' % len(EDITS)
     out += ''.join('    {"%s", S_%s, %d, %#x},\n' % (n, at, size, s[to]) for n, at, size, to in EDITS) + '};\n'

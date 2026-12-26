@@ -4,6 +4,8 @@
 # These hooks go into the padding at the end of the kernel's code, each one in front of a function the kernel calls
 # anyway (SITES in gen.py). gen.py assembles this file. The names in capitals that aren't set here are the kernel's own
 # functions and variables: find.h finds them on the console and fills them in.
+# After Rest Mode the hypervisor protects the kernel's code again: it still runs, but reading it as data panics. So
+# nothing here reads or writes the code: the switch, the tables and the script are in DATA, normal memory (1440p.c).
 .intel_syntax noprefix
 .text
 .set GEOMLEN, 88
@@ -14,11 +16,64 @@
 .set MAGIC, 0xb1440a
 .set PCLKDONE, 0x57         # from after the call of h_pclk to where that ioctl ends as done
 .set MENULEN, 709
+.set MODES, 68                  # in the kernel's tables
+
+.data
+.globl data0, ON, GEOM, TOFF, TON, MENUHASH, MENUNEW, MENUOLDNAMES, TIMINGS, STARTS
+data0:
+.set ON, . - data0              # the switch, and how often the menu entry went in
+    .long 0, 0
+# Sony's 13.60 picture geometry for 1440p119.88 (class 5, mode 5), one register per record
+.set GEOM, . - data0
+    .byte 1,0x70,0x42,0x6e, 1,0x70,0x43,0x00, 1,0x70,0x44,0x53, 1,0x70,0x45,0x00
+    .byte 1,0x70,0x46,0xff, 1,0x70,0x47,0x09, 1,0x70,0x48,0x9f, 1,0x70,0x49,0x05
+    .byte 1,0x70,0x4f,0x12
+    .byte 1,0x70,0x63,0x9f, 1,0x70,0x64,0x0a, 1,0x70,0x65,0x1f, 1,0x70,0x66,0x00
+    .byte 1,0x70,0x67,0x1f, 1,0x70,0x68,0x4b, 1,0x70,0x69,0x3f, 1,0x70,0x6a,0x00
+    .byte 1,0x70,0x6b,0x1f, 1,0x70,0x6c,0x35, 1,0x70,0x6d,0x00
+    .byte 1,0x70,0x78,0xf1, 1,0x70,0x79,0x81
+# timing entries of the modes 8 (59.94 Hz) and 46 (119.88 Hz) and the lines before the picture the display starts
+# fetching: the kernel's own 1080p, then Sony's 1440p from firmware 13.60
+.set TOFF, . - data0
+    .long 14836, 2199, 2112, 192, 0, 44, 1124, 1121
+    .long 41, 0, 5, 0x426fc28f, 0, 0, 0, 0
+    .long 0, 0, 0, 0, 1, 148500, 1483516
+    .zero 60
+    .long 29670, 2199, 2112, 192, 0, 44, 1124, 1121
+    .long 41, 0, 5, 0x42efc28f, 0, 0, 0, 0
+    .long 0, 0, 0, 0, 1, 297000, 2967033
+    .zero 60
+    .long 44
+    .long 43
+.set TON, . - data0
+    .long 24146, 2719, 2672, 112, 0, 32, 1480, 1478
+    .long 38, 0, 5, 0x426fc28f, 0, 0, 0, 0
+    .long 256, 0, 0, 0, 1, 241699, 2414577
+    .zero 60
+    .long 49726, 2719, 2672, 112, 0, 32, 1524, 1522
+    .long 82, 0, 5, 0x42efc28f, 0, 0, 0, 0
+    .long 256, 0, 0, 0, 1, 497760, 4972627
+    .zero 60
+    .long 39
+    .long 81
+.balign 8
+.set MENUHASH, . - data0
+    .quad MENUHASHVALUE         # of Sony's function, with 0 for the names
+.set MENUNEW, . - data0
+    .incbin "menu.bin"
+.balign 2
+.include "names.inc"
+.balign 64
+# copies of the kernel's own two tables, all modes: 1440p.c fills them in and points the kernel here
+.set TIMINGS, . - data0
+.set STARTS, . - data0 + MODES * 152
+.text
 
 # instead of the ICC send of the HDMI chip's basic video setup: rdi = message, rsi = reply buffer
 .globl h_icc
 h_icc:
-    cmp   dword ptr [rip + ON], 0
+    movabs r11, offset DATA
+    cmp   dword ptr [r11 + ON], 0
     je    SEND
     movzx ecx, word ptr [rdi + 8]
     cmp   ecx, 0x700
@@ -127,7 +182,7 @@ h_icc:
     rep movsb
     cld
     mov   rdi, r10
-    lea   rsi, [rip + geom]
+    movabs rsi, offset DATA + GEOM
     mov   ecx, GEOMLEN
     rep movsb
     pop   rdi
@@ -149,21 +204,11 @@ is422:
 1:  clc
     ret
 
-# Sony's 13.60 picture geometry for 1440p119.88 (class 5, mode 5), one register per record
-geom:
-    .byte 1,0x70,0x42,0x6e, 1,0x70,0x43,0x00, 1,0x70,0x44,0x53, 1,0x70,0x45,0x00
-    .byte 1,0x70,0x46,0xff, 1,0x70,0x47,0x09, 1,0x70,0x48,0x9f, 1,0x70,0x49,0x05
-    .byte 1,0x70,0x4f,0x12
-    .byte 1,0x70,0x63,0x9f, 1,0x70,0x64,0x0a, 1,0x70,0x65,0x1f, 1,0x70,0x66,0x00
-    .byte 1,0x70,0x67,0x1f, 1,0x70,0x68,0x4b, 1,0x70,0x69,0x3f, 1,0x70,0x6a,0x00
-    .byte 1,0x70,0x6b,0x1f, 1,0x70,0x6c,0x35, 1,0x70,0x6d,0x00
-    .byte 1,0x70,0x78,0xf1, 1,0x70,0x79,0x81
-geom_end:
-
 # instead of the copy of a mode request into the pipe: rsi = request
 .globl h_req
 h_req:
-    cmp   dword ptr [rip + ON], 0
+    movabs r11, offset DATA
+    cmp   dword ptr [r11 + ON], 0
     je    REQCOPY
     cmp   dword ptr [rsi + 0x1c], 1920
     jne   9f
@@ -189,11 +234,12 @@ h_req:
 # instead of the clock list check in front of the pixel clock set: edi = r14d = clock
 .globl h_pclk
 h_pclk:
+    movabs r11, offset DATA
     mov   eax, edi                         # AvControl's switch: MAGIC = off, MAGIC + 1 = on (never a real clock)
     and   eax, -2
     cmp   eax, MAGIC
     je    5f
-    cmp   dword ptr [rip + ON], 0
+    cmp   dword ptr [r11 + ON], 0
     je    PCLKCHK
     cmp   edi, P60
     je    1f
@@ -207,36 +253,34 @@ h_pclk:
     ret
 # the timing tables follow the switch, then the ioctl ends as done without touching the clock
 5:  and   edi, 1
-    cmp   edi, dword ptr [rip + ON]
+    cmp   edi, dword ptr [r11 + ON]
     je    7f
     push  rdi
-    push  rbx
-    lea   rsi, [rip + TOFF]
-    lea   rax, [rip + TON]
+    lea   rsi, [r11 + TOFF]
+    lea   rax, [r11 + TON]
     test  edi, edi
     cmovne rsi, rax
-    lea   rbx, [rip + PTAB]
     cld
-    mov   rdi, qword ptr [rbx]
+    lea   rdi, [r11 + TIMINGS + 8 * 152]
     mov   ecx, 38
     rep movsd
-    mov   rdi, qword ptr [rbx + 8]
+    lea   rdi, [r11 + TIMINGS + 46 * 152]
     mov   ecx, 38
     rep movsd
-    mov   rdi, qword ptr [rbx + 16]
+    lea   rdi, [r11 + STARTS + 8 * 4]
     movsd
-    mov   rdi, qword ptr [rbx + 24]
+    lea   rdi, [r11 + STARTS + 46 * 4]
     movsd
-    pop   rbx
     pop   rdi
-    mov   dword ptr [rip + ON], edi
+    mov   dword ptr [r11 + ON], edi
 7:  add   qword ptr [rsp], PCLKDONE
     ret
 
 # instead of the check of a timing entry AvControl sent (rdi): checked first, then replaced by the kernel's own entry
 .globl h_tim
 h_tim:
-    cmp   dword ptr [rip + ON], 0
+    movabs r11, offset DATA
+    cmp   dword ptr [r11 + ON], 0
     je    VALID
     push  rdi
     call  VALID
@@ -247,10 +291,10 @@ h_tim:
     jne   9f
     cmp   dword ptr [rdi + 0x18], 1124
     jne   9f
-    lea   rsi, [rip + ENT8]
+    movabs rsi, offset DATA + TIMINGS + 8 * 152
     cmp   dword ptr [rdi + 0x58], P60
     je    1f
-    lea   rsi, [rip + ENT46]
+    movabs rsi, offset DATA + TIMINGS + 46 * 152
     cmp   dword ptr [rdi + 0x58], P120
     jne   9f
 1:  mov   ecx, 38
@@ -260,7 +304,8 @@ h_tim:
 # instead of the clock list check in the link setup check: rbx = link setup, edi = clock
 .globl h_link
 h_link:
-    cmp   dword ptr [rip + ON], 0
+    movabs r11, offset DATA
+    cmp   dword ptr [r11 + ON], 0
     je    PCLKCHK
     cmp   edi, P60
     je    1f
@@ -280,7 +325,8 @@ h_link:
 # instead of the check of the link's pixel format (rdi); the timing just checked is FMTTIM bytes on in the caller's frame
 .globl h_fmt
 h_fmt:
-    cmp   dword ptr [rip + ON], 0
+    movabs r11, offset DATA
+    cmp   dword ptr [r11 + ON], 0
     je    DPCHK
     cmp   dword ptr [rdi + FMTTIM + 0x58], Q120
     jne   DPCHK
@@ -340,7 +386,7 @@ h_menu:
     jnz   8f
 # the one-letter names it has for itself and for the modules it uses can differ between versions of Settings: r15 = them
     xor   r15d, r15d
-    lea   rsi, [rip + MENUOLDNAMES]
+    movabs rsi, offset DATA + MENUOLDNAMES
 5:  movzx eax, word ptr [rsi]
     add   rsi, 2
     test  eax, eax
@@ -370,16 +416,17 @@ h_menu:
     inc   ecx
     cmp   ecx, MENULEN
     jb    61b
-    cmp   rax, qword ptr [rip + MENUHASH]
+    movabs r11, offset DATA
+    cmp   rax, qword ptr [r11 + MENUHASH]
     je    62f
 7:  inc   ebp
     jmp   1b
 62: cld
-    lea   rsi, [rip + MENUNEW]
+    movabs rsi, offset DATA + MENUNEW
     mov   rdi, rsp
     mov   ecx, MENULEN
     rep movsb
-    lea   rsi, [rip + MENUNEWNAMES]
+    movabs rsi, offset DATA + MENUNEWNAMES
 63: movzx eax, word ptr [rsi]
     add   rsi, 2
     test  eax, eax
@@ -396,7 +443,8 @@ h_menu:
     lea   rsi, [r12 + rbp]
     mov   edx, MENULEN
     call  COPYOUT
-    lock inc dword ptr [rip + ON + 4]      # how many times, to look up when something is wrong
+    movabs r11, offset DATA
+    lock inc dword ptr [r11 + ON + 4]      # how many times, to look up when something is wrong
 8:  xor   eax, eax
 9:  add   rsp, 712
     pop   r15
@@ -413,45 +461,3 @@ h_menu:
     add   rsp, 8
     test  eax, eax
     ret
-.balign 16, 0xcc
-.globl geom
-# timing entries of the modes 8 (59.94 Hz) and 46 (119.88 Hz) and the lines before the picture the display starts
-# fetching: the kernel's own 1080p, then Sony's 1440p from firmware 13.60
-.globl TOFF, TON
-TOFF:
-    .long 14836, 2199, 2112, 192, 0, 44, 1124, 1121
-    .long 41, 0, 5, 0x426fc28f, 0, 0, 0, 0
-    .long 0, 0, 0, 0, 1, 148500, 1483516
-    .zero 60
-    .long 29670, 2199, 2112, 192, 0, 44, 1124, 1121
-    .long 41, 0, 5, 0x42efc28f, 0, 0, 0, 0
-    .long 0, 0, 0, 0, 1, 297000, 2967033
-    .zero 60
-    .long 44
-    .long 43
-TON:
-    .long 24146, 2719, 2672, 112, 0, 32, 1480, 1478
-    .long 38, 0, 5, 0x426fc28f, 0, 0, 0, 0
-    .long 256, 0, 0, 0, 1, 241699, 2414577
-    .zero 60
-    .long 49726, 2719, 2672, 112, 0, 32, 1524, 1522
-    .long 82, 0, 5, 0x42efc28f, 0, 0, 0, 0
-    .long 256, 0, 0, 0, 1, 497760, 4972627
-    .zero 60
-    .long 39
-    .long 81
-.balign 8, 0xcc
-.globl MENUHASH, MENUNEW
-MENUHASH: .quad MENUHASHVALUE             # of Sony's function, with 0 for the names
-MENUNEW: .incbin "menu.bin"
-.if (. - MENUNEW) != MENULEN
-.error "menu length"
-.endif
-.balign 2, 0xcc
-.include "names.inc"
-.balign 64, 0xcc
-.globl var
-var:
-ON: .long 0
-    .long 0
-PTAB: .quad 0, 0, 0, 0          # filled in when it is put in

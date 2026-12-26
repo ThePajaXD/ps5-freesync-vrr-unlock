@@ -77,6 +77,7 @@ The release has two files:
 | ...if VRR is not active, restart the game once. | Firmware 4.51 only: a game may get VRR from its second launch |
 | 1440p is in the Resolution list. | See [1440p on firmware 3.00 to 4.51](#1440p-on-firmware-300-to-451) |
 | 1440p comes when you close the game. | A game was running. Close it, and a popup says when 1440p is there |
+| 1440p needs a PS5 restart after Rest Mode. | The PS5 was in Rest Mode before you sent `vrr-on.elf`. Restart it and send it again. Once 1440p is on, it stays on through Rest Mode |
 | 1440p could not be added. | VRR still works. [Report it](#reporting-a-problem) with `/data/ps5-vrr-unlock.txt` |
 | 1440p went wrong: restart the PS5... | Restart the PS5 before you start a game, then [report it](#reporting-a-problem) |
 | VRR: this display reports no FreeSync or HDMI 2.1 VRR. | Turn FreeSync on in the monitor's own menu (or try another HDMI input), then send again |
@@ -166,6 +167,8 @@ itself.
 
 - It lasts until you reboot, like VRR. After a reboot the 1440p setting acts like Automatic until you send `vrr-on.elf`
   again. If the picture isn't 1440p then, pick 1080p and then 1440p.
+- It stays on through Rest Mode, also with a game open. But send `vrr-on.elf` before you use Rest Mode: after it, 1440p
+  can only be added once you restart the PS5.
 - If a game is running when you send `vrr-on.elf`, 1440p is added once you close the game.
 - The other resolutions work as before.
 - With HDR at 120 Hz the picture is sent as 4:2:2, which is what Sony does too.

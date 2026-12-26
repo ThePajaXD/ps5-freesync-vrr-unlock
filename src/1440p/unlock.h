@@ -37,6 +37,7 @@ static const struct unlock *unlock_for(uint16_t fw)
             if (fw >= UNLOCK[j].from && fw <= UNLOCK[j].to) return &UNLOCK[j];
     return NULL;
 }
+#define VM_PMAP        0x1d0 /* the pointer in struct vmspace, 3.00 to 4.51 (the SDK has where the pmap itself is) */
 #define VMCB_STRIDE    0x3000UL
 #define VMCB_NP        0x90 /* nested paging and its like: 9 when on */
 #define VMCB_NCR3      0xb0
@@ -213,11 +214,12 @@ static int open_nested(int level, uint64_t pa)
     return n;
 }
 
-/* the kernel's page tables and where it has all memory mapped. 0 = not as expected */
+/* our own page tables, which share the kernel's half with every process, and where the kernel has all memory mapped.
+ * 0 = not as expected */
 static int find_dmap(void)
 {
-    const uint64_t proc = (uint64_t)kernel_get_proc(0), vm = in_kernel(proc) ? k64(proc + (uint64_t)KERNEL_OFFSET_PROC_P_VMSPACE) : 0;
-    const uint64_t pmap = in_kernel(vm) ? k64(vm + (uint64_t)KERNEL_OFFSET_VMSPACE_VM_PMAP) : 0;
+    const uint64_t proc = (uint64_t)kernel_get_proc(getpid()), vm = in_kernel(proc) ? k64(proc + (uint64_t)KERNEL_OFFSET_PROC_P_VMSPACE) : 0;
+    const uint64_t pmap = in_kernel(vm) ? k64(vm + VM_PMAP) : 0;
     if (!in_kernel(pmap)) return 0;
     pml4 = k64(pmap + 0x20);
     const uint64_t cr3 = k64(pmap + 0x28);
