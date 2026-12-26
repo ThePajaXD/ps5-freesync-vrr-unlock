@@ -1,7 +1,5 @@
 # ps5-freesync-vrr-unlock
 
-[![Ko-fi](https://img.shields.io/badge/Ko--fi-support%20me-FF5E5B?logo=ko-fi&logoColor=white)](https://ko-fi.com/nicksworks)
-
 **VRR on PS5 for FreeSync monitors over HDMI 2.0(b)**, plus firmware 5.00 and older (no VRR option). With LFC
 (low framerate compensation) for smooth, flicker-free low fps.
 
