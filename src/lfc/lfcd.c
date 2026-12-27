@@ -12,9 +12,11 @@
  * Firmware with its own LFC (its strings in kernel data, see native_lfc): runs anyway (Sony's may not cover FreeSync
  * over HDMI, and how it is switched on is not known); /data/ps5-vrr-unlock/lfc-native leaves it to Sony's instead.
  *
- * Loop (~1.5 kHz; 50 Hz while the frame time is well inside the range, see idle.h). Each register read is a kernel
- * copy (several system calls), so a pass reads only the frame counter and the game plane's surface; the other planes
- * every LFC_OTHER_PLANES passes, the range every LFC_RANGE_EVERY passes and again just before any write. Hands off
+ * Loop (~470 Hz; ~1.5 kHz over the console's own LFC and for a new flip history; 50 Hz while the frame time is well
+ * inside the range; see idle.h).
+ * Each register read is a kernel copy (several system calls), so a pass reads only the frame counter and the game
+ * plane's surface; the other planes now and then (plane.h: plane_others; LFC_OTHER_PLANES over the console's LFC), the
+ * range every LFC_RANGE_EVERY passes and again just before any write. Hands off
  * (below) a pass reads the range alone, and 50 times a second while someone keeps rewriting it (13.60 does, every frame
  * for as long as a game runs; idle.h):
  *   - TSC per line calibrated from refreshes (frame counter + hardware line count of the last refresh, +0x1b97); the
@@ -106,8 +108,8 @@ int sceKernelSendNotificationRequest(int, lfc_notify_t *, unsigned long, int);
 #define FULLLOG "/data/vrr-lfcd-full.txt" /* this boot's log up to 1 MB, when a new one was begun */
 #define NOWATCH "/data/ps5-vrr-unlock/nowatch" /* no range popups (vrr.c), these included */
 #define LFC_ACTIVE "/data/ps5-vrr-unlock/lfc-active" /* there while LFC is armed for a game (fghold.h) */
-#define LFC_OTHER_PLANES 4 /* the planes other than the game's: read every this many passes */
-#define LFC_RANGE_EVERY 8  /* MIN / MAX: read every this many passes (and before every write) */
+#define LFC_OTHER_PLANES 4 /* over the console's own LFC, the planes other than the game's: read every this many passes */
+#define LFC_RANGE_EVERY 3  /* MIN / MAX: read every this many passes, about 6 ms (and before every write) */
 
 static uint64_t regs, g_pml4, g_dmap;
 static double hz;
@@ -551,7 +553,7 @@ static int session(int app)
     uint64_t woke_at = 0; /* the slow poll ended (0: not yet) */
     int woke_slow = 0;    /* ... for a long refresh, and its first flips are being timed (lfc_idle_dropped) */
     int idle = 0, idles = 0, held_logged = 0, timed = 0; /* timed: last_frame_tsc is a refresh's start */
-    unsigned pass = 0;
+    unsigned pass = 0, picks = 0;
     /* takeover.h: co = LFC runs over the console's own */
     static time_t co_given_up;   /* the game (its start) it did not work in */
     static time_t co_proved;     /* the game it has worked in: a time without it there is only a break */
@@ -619,7 +621,8 @@ static int session(int app)
             }
             /* flip: surface address change on the animating plane (re-picked every second); the other planes are only
                counted for that pick, so they are read less often */
-            const int others = game < 0 || pass % LFC_OTHER_PLANES == 0 || (co && started);
+            const int others = co ? game < 0 || pass % LFC_OTHER_PLANES == 0 || started
+                                  : plane_others(&pp, game, game < 0 ? 0 : hits[game], pass, picks);
             for (int n = 0; n < NHUBP; n++) {
                 if (foreign || (n != game && !others)) continue;
                 const uint32_t a = rr(R_SURF(n));
@@ -635,6 +638,7 @@ static int session(int app)
             }
             if (!foreign && now >= next_pick) {
                 next_pick = now + (uint64_t)hz;
+                picks++;
                 const int best = plane_pick(&pp, game, hits, NHUBP);
                 if (best != game) {
                     fprintf(t, "%s plane %d -> %d (flips last second:", ts(), game, best);
@@ -878,7 +882,9 @@ static int session(int app)
             fflush(t);
         }
         const int slowly = idle || (foreign && busy.slow);
-        usleep(slowly ? LFC_IDLE_US : 500);
+        /* (the first flips after the slow poll or a new plane decide alone whether LFC starts: timed finely) */
+        const int fresh = lfc_fresh(nfl, nfl ? (double)(now - fl[5]) / hz : -1, woke_at ? (double)(now - woke_at) / hz : -1);
+        usleep(slowly ? LFC_IDLE_US : co || foreign || fresh ? LFC_PASS_FINE_US : LFC_PASS_US);
         if (slowly) slow += sceKernelReadTsc() - now;
     }
     /* put the range back only if LFC's range is still there, untouched, in the same mode (modeguard.h): a closing game

@@ -33,6 +33,11 @@ int main(void)
     CHECK(!lfc_idle_dropped(hitch, 3, 100, bmax), "one slow frame, the next at 60 fps again: not");
     CHECK(!lfc_idle_dropped(drop, 3, 0, bmax), "the line time not known yet: not");
 
+    /* the first flips are timed finely */
+    CHECK(lfc_fresh(0, -1, 0.01) && lfc_fresh(3, 0.02, 0.06), "just out of the slow poll: fine passes until 6 flips are timed");
+    CHECK(lfc_fresh(2, 0.02, -1) && !lfc_fresh(6, 0.02, 0.1), "a new plane: the same, and not with a full history");
+    CHECK(!lfc_fresh(0, -1, -1) && !lfc_fresh(0, -1, 3) && !lfc_fresh(3, 3, 3), "no flips (a still picture): not for long");
+
     /* hands off: the writer that keeps at it */
     lfc_busy_t b = {0, 0};
     CHECK(!lfc_busy_step(&b, 1, 0) && !b.slow, "hands off begins: full rate");

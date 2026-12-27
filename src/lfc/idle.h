@@ -1,6 +1,6 @@
 /* idle.h - when LFC (lfcd.c) may poll slowly. Pure logic: the host test (tests/hostidle.c) runs it on made-up readings.
  *
- * LFC polls the display every 0.5 ms (about 1.5 kHz) to time each flip. That is only needed near the bottom of the VRR
+ * LFC polls the display every LFC_PASS_US to time each flip. That is only needed near the bottom of the VRR
  * range, where it may have to step in. With the frame time well inside the range for a while (frame generation at 60 or
  * 120 fps, most games at 60), it polls every LFC_IDLE_US instead and watches the hardware's line count of each sampled
  * refresh: a refresh near the range's bottom (a frame running long, or the display refreshing by itself with no flip)
@@ -19,12 +19,26 @@
 #define LFC_IDLE_H
 #include <stdint.h>
 
+#define LFC_PASS_US 2000      /* the full rate: about 470 passes a second. The frame time is a mean over flips, so finer
+                                 steps add nothing to it (tools/lfc-calc.md, section 5) */
+#define LFC_PASS_FINE_US 500  /* over the console's own LFC (takeover.h: LFC writes early in each refresh), while it is
+                                 not clear yet who writes the range, and for a new flip history (lfc_fresh) */
+#define LFC_FRESH_S 0.25      /* ... at most this long after the slow poll, or after the last flip */
 #define LFC_IDLE_US 20000     /* the slow poll: 50 a second */
 #define LFC_IDLE_ENTER 0.84   /* frame time below this x bmax ... */
 #define LFC_IDLE_CALM_S 2     /* ... for this long: poll slowly */
 #define LFC_IDLE_AGAIN_S 0.3  /* ... or only this long, when the slow poll ended less than LFC_IDLE_RECENT_S ago */
 #define LFC_IDLE_RECENT_S 2
 #define LFC_IDLE_WAKE 0.88    /* a sampled refresh longer than this x bmax: full rate (LFC steps in at 0.92) */
+
+/* 1 = a new flip history is being filled: pass at LFC_PASS_FINE_US. LFC starts on two flip intervals after the slow poll
+ * (lfc_idle_dropped) and on the median of 5 else, before any smoothing: 2 ms steps make a 17.2 ms frame look like 19.2 ms
+ * there, and 57 to 60 fps games with uneven frames got LFC for half a second again and again (48-120 Hz).
+ * nfl: flips timed so far; flip_s: seconds since the last one; woke_s: since the slow poll ended (< 0: never) */
+static inline int lfc_fresh(int nfl, double flip_s, double woke_s)
+{
+    return nfl < 6 && ((nfl > 0 && flip_s < LFC_FRESH_S) || (woke_s >= 0 && woke_s < LFC_FRESH_S));
+}
 
 /* 1 = this frame time (lines; 0 = not known) counts towards the slow poll */
 static inline int lfc_idle_calm(double frame_lines, uint32_t bmax, int lfc_on)
