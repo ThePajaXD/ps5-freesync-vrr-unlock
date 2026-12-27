@@ -1,7 +1,7 @@
 # LFC calculations
 
-What `tools/lfcsim.c` computes, what it found, and what changed in `src/lfc/target.h` because of it. Nothing here
-was measured on a console: the numbers come from a model of the display engine and of a game (below), with the
+What `tools/lfcsim.c` computes, what it found, and what changed in `src/lfc/target.h` because of it. Except for
+the CPU time in section 5, nothing here was measured on a console: the numbers come from a model of the display engine and of a game (below), with the
 daemon's real `lfc_target()` and a copy of `lfcd.c`'s frame-time estimate and on / off / rewrite rules in the loop.
 
     cc -O2 -o lfcsim tools/lfcsim.c -lm
@@ -186,6 +186,9 @@ MIN / MAX every 8th: 1 + 1 + 3/4 + 2/8 = 3 register reads (kernel copies, severa
 refresh's line count once a refresh. At ~1.5 kHz that is about 4,600 reads a second; the slow poll (idle.h) reads 3
 every 20 ms, 150 a second.
 
+Measured on a 13.60 console (60 Hz output, 48-60 Hz, Dec 2026, the log's `cost` lines): 5.1% of a core at the full
+rate (1,560 passes and 4,750 reads a second, so a pass takes 0.64 ms with its 0.5 ms sleep), 0.5% at the slow poll.
+
 The frame-time estimate does not need the full rate: in the model a 1, 2 or 4 ms pass gives the same stutter and
 latency as 0.67 ms (48-120 Hz at 35, 42, 50 fps, sigma 3%, all within 0.1 percentage points). The ticks-per-line
 calibration does depend on it, but less than one refresh's error suggests, because the errors of consecutive
@@ -194,8 +197,28 @@ refreshes), all well under the 3% rewrite step. So a 2 ms pass (about 1,500 read
 safe on paper. Not changed: the other planes would then be read every 8 ms, which can miss flips of a 120 fps plane in
 the plane pick, and the console's sleep granularity has to be checked there.
 
-From the slow poll, a drop to 40 fps is seen at the next 20 ms pass (a refresh past 0.88 x bmax), then 6 flips
-fill the history: LFC is on about 0.2 s after the drop (0.3 s at 25 fps).
+From the slow poll, a drop to 40 fps is seen at the next 20 ms pass (a refresh past 0.88 x bmax). That refresh counts
+as the first slow frame and two more in a row start LFC (lfc_idle_dropped): it is on about 0.13 s after the drop, as
+from the full rate. With 6 new flips, as before, it was 0.2 s.
+
+## 6. Right at two refreshes (60 fps on 60-120 Hz)
+
+With bmax = 2 x bmin the limit where nothing fits (target.h) is the range's own bottom, and a 60 fps game sits on it: LFC
+goes on and off all the time. Once on, LFC now keeps the lock at bmin until F is 5% inside the range (lfc_hold), on
+ranges of 1.8 : 1 and wider. Stutter above the game's own and range writes a second, sigma 2%, window:
+
+| Range, fps | Without | With |
+|---|---|---|
+| 60-120 Hz, 59.4 | 48.3%, 13.2 | 4.2%, 1.1 |
+| 60-120 Hz, 60 | 54.6%, 7.2 | 3.3%, 0.2 |
+| 60-120 Hz, 61.8 | 11.8%, 0.0 | 8.9%, 0.0 |
+| 48-90 Hz, 48 | 45.8%, 0.5 | 14.4%, 0.0 |
+| 48-90 Hz, 49.4 | 11.5%, 0.0 | 15.2%, 0.0 |
+| 48-100 Hz, 50.4 | 1.3%, 0.1 | 4.1%, 0.1 |
+
+The last two are the price: a little above the limit the lock is worse than no LFC. 48-120 Hz never gets there, and on
+48-75 and 48-60 Hz the lock itself judders, so nothing is kept there. The tables above are without it
+(`LFCSIM_NO_HOLD=1`).
 
 ## Limits
 
