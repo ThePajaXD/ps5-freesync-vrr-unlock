@@ -12,6 +12,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <sys/types.h>
+#include <sys/event.h>
+#include <sys/resource.h>
 #include <sys/sysctl.h>
 #include <sys/time.h>
 #include <time.h>
@@ -113,27 +115,48 @@ static int kput_data(uint64_t a, const unsigned char *src, size_t n)
     for (size_t o = 0; ok && o < n; o += 0x400) ok = kput(a + o, src + o, n - o < 0x400 ? n - o : 0x400);
     return ok;
 }
-/* a page of normal kernel memory that is ours for good: a pipe's buffer the pipe forgets about. 0 = none.
- * Our data can't be next to our code: after Rest Mode the hypervisor lets the kernel's code only run (kernel.s) */
-#define PAGE 0x4000
-static uint64_t keep_page(void)
+/* kernel memory that is ours for good: the table an event queue has of its files, which the queue forgets about. 0 = none.
+ * It has to be memory the kernel never takes back. A pipe's buffer isn't (this used to be one): the console gave its
+ * memory to something else after a while, and the kernel read a wrong clock from our timing table (a grey home screen).
+ * Our data can't be next to our code either: after Rest Mode the hypervisor lets the kernel's code only run (kernel.s) */
+#define KQ_SIZE 0xb4 /* in struct kqueue: how many files the table has room for, 8 bytes each, then the table */
+#define KQ_LIST 0xb8
+static uint64_t keep_memory(size_t n)
 {
-    static char zero[0x10000];
+    const int want = (int)(n / 8), room = (want | 0xff) + 1; /* the kernel makes it bigger by 256 files at a time */
+    struct rlimit lim, more;
+    struct kevent ev;
     uint64_t found = 0;
-    int fd[2];
-    if (pipe2(fd, O_NONBLOCK)) return 0;
-    if (write(fd[1], zero, sizeof zero) >= PAGE) {
-        const uint64_t p = (uint64_t)kernel_get_proc_file(-1, fd[0]), buf = in_kernel(p) ? k64(p + 0x10) : 0;
-        const uint64_t pa = in_kernel(buf) && !(buf & (PAGE - 1)) ? kextract(buf) : 0;
-        int whole = pa && !(pa & (PAGE - 1)) && pa < PA_END;
-        for (uint64_t o = 0; whole && o < PAGE; o += 0x1000) whole = kextract(buf + o) == pa + o;
+    int fd[2], high = -1;
+    const int kq = kqueue();
+    if (kq < 0) return 0;
+    if (pipe2(fd, O_NONBLOCK)) { close(kq); return 0; }
+    const int limited = !getrlimit(RLIMIT_NOFILE, &lim) && lim.rlim_cur <= (rlim_t)want;
+    if (limited) {
+        more = lim;
+        more.rlim_cur = (rlim_t)want + 1;
+        if (more.rlim_max < more.rlim_cur) more.rlim_max = more.rlim_cur;
+        if (setrlimit(RLIMIT_NOFILE, &more)) step("  file limit %ld: can't be raised\n", (long)lim.rlim_cur);
+    }
+    const uint64_t q = (uint64_t)kernel_get_proc_file(-1, kq);
+    if (in_kernel(q) && !k32(q + KQ_SIZE) && !k64(q + KQ_LIST) && (high = dup2(fd[0], want)) == want) {
+        EV_SET(&ev, want, EVFILT_READ, EV_ADD | EV_DISABLE, 0, 0, NULL);
+        const int added = !kevent(kq, &ev, 1, NULL, 0, NULL);
+        EV_SET(&ev, want, EVFILT_READ, EV_DELETE, 0, 0, NULL);
+        const uint64_t list = added && !kevent(kq, &ev, 1, NULL, 0, NULL) && k32(q + KQ_SIZE) == (uint32_t)room ? k64(q + KQ_LIST) : 0;
+        int whole = in_kernel(list) && !(list & 7);
+        for (uint64_t o = 0; whole && o < (uint64_t)room * 8; o += 8) whole = kextract(list + o) && !k64(list + o); /* there and empty */
         if (whole) {
-            put64(p + 0x10, 0); /* closing the pipe no longer gives the buffer back */
-            if (!k64(p + 0x10)) found = dmap(pa);
+            put64(q + KQ_LIST, 0); /* closing the queue no longer gives the table back */
+            put32(q + KQ_SIZE, 0);
+            if (!k64(q + KQ_LIST) && !k32(q + KQ_SIZE)) found = list;
         }
     }
+    if (high >= 0) close(high);
     close(fd[0]);
     close(fd[1]);
+    close(kq);
+    if (limited) (void)setrlimit(RLIMIT_NOFILE, &lim);
     return found;
 }
 static int kernel_on(void)
@@ -169,8 +192,9 @@ static int kernel_on(void)
     memcpy(data, DATA, sizeof DATA);
     if (kernel_copyout((intptr_t)(ktext + table[0]), data + D_TIMINGS, D_MODES * 152) || kernel_copyout((intptr_t)(ktext + table[1]), data + D_STARTS, D_MODES * 4)
         || !tables_are(data, D_TOFF)) { step("  unexpected timing tables\n"); return 0; }
-    const uint64_t page = keep_page();
+    const uint64_t page = keep_memory(sizeof data);
     if (!page || !kput_data(page, data, sizeof data)) { step("  no memory\n"); return 0; }
+    step("  data at %#lx\n", (unsigned long)page);
     memset(cave, filler, sizeof cave);
     memcpy(cave, CAVE, sizeof CAVE);
     relocate(cave, cave_at, CAVE_RELOC, COUNT(CAVE_RELOC), sym, page);
