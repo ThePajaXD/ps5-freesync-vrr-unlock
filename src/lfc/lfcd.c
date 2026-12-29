@@ -632,7 +632,7 @@ static int session(int app)
                             : res == CO_LOST ? "not working here" : res == CO_RANGE ? "a refresh out of the range" : "switched off", ref_lines, cs.won, cs.tries);
                     co = 0;
                     mx = rr(R_MAX) + 1;
-                } else if (!active && now - co_quiet > (uint64_t)(2 * hz) && cmx == bmax) {
+                } else if (!active && now - co_quiet > (uint64_t)(12 * hz) && cmx == bmax) {
                     co = 0; /* the console's LFC is not running (a high frame rate): the plain watch again */
                     fprintf(t, "%s the console's LFC is quiet, LFC watching\n", ts());
                 }
@@ -665,9 +665,9 @@ static int session(int app)
                     else fprintf(t, "%s new baseline %u/%u (H_TOTAL %u V_TOTAL %u)\n", ts(), bmin, bmax, armed.ht, armed.vt);
                     sync_log();
                 }
-                /* the console's own LFC for certain (20 changes in a row, nothing but its two values): over it */
+                /* the console's own LFC for certain (20 changes in a row, or 2 once already proved in this game): over it */
                 if (foreign && !lfc_co_value(mn, mx, bmin, bmax) && !lfc_co_value(mn, rr(R_MAX) + 1, bmin, bmax)) busy = (lfc_busy_t){0, 0};
-                if (foreign && own && busy.slow && co_given_up != g_game_t0 && now >= co_again && lfc_same_mode(armed, mode_now())) {
+                if (foreign && own && (busy.slow || (co_proved == g_game_t0 && busy.changes >= 2)) && co_given_up != g_game_t0 && now >= co_again && lfc_same_mode(armed, mode_now())) {
                     co = 1; foreign = 0; cs = co_none; cs.con = cs.seen = mx == bmin ? bmin : bmax; co_quiet = now;
                     nfl = 0; favg = 0; low_since = 0; held_logged = 0; calm_since = 0;
                     for (int n = 0; n < NHUBP; n++) { surf[n] = rr(R_SURF(n)); hits[n] = 0; }
